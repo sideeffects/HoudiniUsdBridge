@@ -2944,7 +2944,7 @@ namespace
             {
                 if (data[ts]->entries() >= expected_size)
                 {
-                    correct = SYSmin(ts, expected_size);
+                    correct = SYSmin(ts, correct);
                     prev_ok = true;
                 }
                 else if (prev_ok)
