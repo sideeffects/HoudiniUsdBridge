@@ -972,7 +972,9 @@ protected:
     Hd_MotionBlurSceneIndex(
         const HdSceneIndexBaseRefPtr& inputSceneIndex)
       : HdSingleInputFilteringSceneIndexBase(inputSceneIndex)
-    { }
+    {
+        SetDisplayName("Motion Blur Scene Index");
+    }
 
     void _PrimsAdded(
         const HdSceneIndexBase& /* sender */,

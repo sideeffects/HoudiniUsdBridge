@@ -5,10 +5,23 @@
 
 
 //------------------------------------------------------------------------------
-// NOTE: This file is a very lightly modified version of the distributed USD
-//       third_party/renderman-26/plugin/hdPrman/renderPassSceneIndex.cpp
-//       and, as such, should be updated with improvements/changes in the
-//       upstream RenderMan implementation.
+// NOTE: This file is derived from the distributed USD hdPrman render pass
+//       scene index and should be kept in sync with upstream changes. That
+//       has since been split into:
+//         third_party/renderman/plugin/hdPrman/
+//             renderPassVisibilityAndMatteSceneIndexPlugin.cpp
+//         pxr/imaging/hdsi/renderPassPruneSceneIndex.cpp
+//
+//       *Intentional* differences from upstream:
+//       - Pruning, visibility and matte are all handled by this scene index,
+//         rather than by separate prune and visibility/matte scene indices.
+//       - Camera visibility and matte set karma:object:rendervisibility
+//         ("-primary") and karma:object:holdoutmode instead of ri: primvars.
+//       - Render visibility of native instances is a per-instance
+//         karma:object:rendervisibility ("" hides) rather than the instancer
+//         mask.
+//       - An authored but empty membership expression matches nothing,
+//         rather than disabling the collection.
 //------------------------------------------------------------------------------
 
 
@@ -22,6 +35,7 @@
 #include <pxr/imaging/hd/dataSourceLocator.h>
 #include <pxr/imaging/hd/dataSourceTypeDefs.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
@@ -78,12 +92,61 @@ _IsGeometryType(const TfToken &primType)
                    != extraGeomTypes.end();
 }
 
-// Returns true if the renderVisibility rules apply to this prim type.
+// Prototypes are an internal detail that user collections cannot address.
+// Render pass rules reach their instances through the instancer instead.
 static bool
-_ShouldApplyPassVisibility(const TfToken &primType)
+_IsPrototype(const HdSceneIndexPrim &prim)
 {
-    return _IsGeometryType(primType) || HdPrimTypeIsLight(primType) ||
-           primType == HdPrimTypeTokens->lightFilter;
+    if (HdInstancedBySchema instancedBy =
+                HdInstancedBySchema::GetFromParent(prim.dataSource)) {
+        // Scene indices *might* add an empty instancedBy on non-instanced prims.
+        if (HdPathArrayDataSourceHandle pathsDs = instancedBy.GetPaths()) {
+            return !pathsDs->GetTypedValue(0.0f).empty();
+        }
+    }
+    return false;
+}
+
+// Returns true for instancers created for native instances, as opposed to
+// authored point instancers. Only the former have instanceLocations.
+static bool
+_IsNativeInstancer(const HdSceneIndexPrim &prim)
+{
+    if (prim.primType != HdPrimTypeTokens->instancer) {
+        return false;
+    }
+    if (auto topo = HdInstancerTopologySchema::GetFromParent(prim.dataSource)) {
+        if (HdPathArrayDataSourceHandle locationsDs = topo.GetInstanceLocations()) {
+            return !locationsDs->GetTypedValue(0.0f).empty();
+        }
+    }
+    return false;
+}
+
+// Returns true if the renderVisibility rules apply to this prim.
+static bool
+_ShouldApplyPassVisibility(const HdSceneIndexPrim &prim)
+{
+    if (prim.primType == HdPrimTypeTokens->instancer) {
+        // Native instancers are a Hydra construct and should never be matched.
+        // Their instances are matched through instanceLocations instead.
+        return !_IsNativeInstancer(prim);
+    }
+    return _IsGeometryType(prim.primType) ||
+           HdPrimTypeIsLight(prim.primType) ||
+           prim.primType == HdPrimTypeTokens->lightFilter;
+}
+
+// Returns true if the matte rules apply to this prim.
+static bool
+_ShouldApplyPassMatte(const HdSceneIndexPrim &prim)
+{
+    if (prim.primType == HdPrimTypeTokens->instancer) {
+        // Native instancers are a Hydra construct and should never be matched.
+        // Their instances are matched through instanceLocations instead.
+        return !_IsNativeInstancer(prim);
+    }
+    return _IsGeometryType(prim.primType);
 }
 
 static bool
@@ -124,7 +187,7 @@ BRAY_HdRenderPassSceneIndex::_RenderPassState::DoesOverrideMatte(
         HdSceneIndexPrim const& prim) const
 {
     return matteEval
-           && _IsGeometryType(prim.primType)
+           && _ShouldApplyPassMatte(prim)
            && matteEval->Match(primPath);
 }
 
@@ -134,7 +197,7 @@ BRAY_HdRenderPassSceneIndex::_RenderPassState::DoesOverrideVis(
         HdSceneIndexPrim const& prim) const
 {
     return renderVisEval
-           && _ShouldApplyPassVisibility(prim.primType)
+           && _ShouldApplyPassVisibility(prim)
            && !renderVisEval->Match(primPath)
            && _IsVisible(prim.dataSource);
 }
@@ -145,7 +208,7 @@ BRAY_HdRenderPassSceneIndex::_RenderPassState::DoesOverrideCameraVis(
         HdSceneIndexPrim const& prim) const
 {
     return cameraVisEval
-           && _ShouldApplyPassVisibility(prim.primType)
+           && _ShouldApplyPassVisibility(prim)
            && !cameraVisEval->Match(primPath)
            && _IsVisibleToCamera(prim.dataSource);
 }
@@ -198,6 +261,11 @@ BRAY_HdRenderPassSceneIndex::GetPrim(
     }
 
     HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(primPath);
+    // Prototypes are shared by all their instances, so the pass is applied
+    // (per instance) on the instancer instead.
+    if (_IsPrototype(prim)) {
+        return prim;
+    }
 
     // Temp storage for overriding primvars.
     TfSmallVector<TfToken, 2> primvarNames;
@@ -244,7 +312,7 @@ BRAY_HdRenderPassSceneIndex::GetPrim(
     // Matte -> karma:object:holdoutmode
     //
     // If the matte pattern matches this prim, set karma:object:holdoutmode=1.
-    // Matte only applies to geometry types.
+    // Matte only applies to geometry types and point instancers.
     // We do not bother to check if the upstream prim already
     // has matte set since that is essentially never the case.
     //
@@ -622,7 +690,7 @@ BRAY_HdRenderPassSceneIndex::_UpdateActiveRenderPassState(
         } else if (state.DoesPrune(path)) {
             // The prim is newly pruned, so remove it.
             removedEntries->push_back({path});
-        } else if (visOrMatteExprDidChange) {
+        } else if (visOrMatteExprDidChange && !_IsPrototype(prim)) {
             // Determine which (if any) locators on the upstream prim
             // are dirtied by the change in render pass state.
             const bool visibilityDidChange =
