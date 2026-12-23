@@ -80,7 +80,7 @@ public:
     /// Entry point for kicking off a render
     void DispatchRender(const UsdPrim& root,
                 const XUSD_ImagingRenderParams &params) override;
-    void CompleteRender(const XUSD_ImagingRenderParams &params,
+    bool CompleteRender(const XUSD_ImagingRenderParams &params,
                 bool renderer_uses_gl) override;
 
     /// Returns true if the resulting image is fully converged.

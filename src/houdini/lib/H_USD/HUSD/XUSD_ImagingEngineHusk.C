@@ -42,15 +42,28 @@ XUSD_ImagingEngineHusk::isUsingGLCoreProfile() const
     return false;
 }
 
-void
+bool
 XUSD_ImagingEngineHusk::doRender()
 {
     myTaskManager->SetRenderTags(myRenderTags);
 
     HdTaskSharedPtrVector tasks = myTaskManager->GetRenderingTasks();
+    // A render pass whose prune collection includes the root prim also
+    // removes the render task from the render index.
+    for (auto &&task : tasks)
+    {
+        if (!task)
+        {
+            UT_ErrorLog::error("The render task is missing from the scene. "
+                "Check that the render pass does not prune the root prim.");
+            return false;
+        }
+    }
+
     _engine->Execute(_renderIndex.get(), &tasks);
 
     // TODO: Check error status of engine to see if there's an error.
+    return true;
 }
 
 void
@@ -78,10 +91,10 @@ XUSD_ImagingEngineHusk::DispatchRender(const UsdPrim& root,
     myTaskManager->SetCollection(_renderCollection);
 }
 
-void
+bool
 XUSD_ImagingEngineHusk::CompleteRender(const XUSD_ImagingRenderParams &, bool)
 {
-    doRender();
+    return doRender();
 }
 
 bool

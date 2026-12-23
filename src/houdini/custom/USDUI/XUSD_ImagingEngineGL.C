@@ -486,7 +486,7 @@ XUSD_ImagingEngineGL::DispatchRender(
     _renderIndex->SyncAll(&tasks, &taskContext);
 }
 
-void
+bool
 XUSD_ImagingEngineGL::CompleteRender(
     const XUSD_ImagingRenderParams &params,
     bool renderer_uses_gl)
@@ -502,6 +502,7 @@ XUSD_ImagingEngineGL::CompleteRender(
     _Execute(imagingGLRenderParams,
         _taskController->GetRenderingTasks(),
         renderer_uses_gl);
+    return true;
 }
 
 bool

@@ -875,9 +875,7 @@ HUSD_HuskImaging::Render(fpreal frame)
     rparms.myEnableSceneMaterials = mySceneMaterials;
     rparms.myEnableSceneLights = mySceneLights;
     myContents->myEngine->DispatchRender(root, rparms);
-    myContents->myEngine->CompleteRender(rparms, false);
-
-    return true;
+    return myContents->myEngine->CompleteRender(rparms, false);
 }
 
 bool

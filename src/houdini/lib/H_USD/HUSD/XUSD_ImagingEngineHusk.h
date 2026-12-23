@@ -39,7 +39,7 @@ public:
     /// Entry point for kicking off a render
     void DispatchRender(const UsdPrim& root,
                 const XUSD_ImagingRenderParams &params) override;
-    void CompleteRender(const XUSD_ImagingRenderParams &params,
+    bool CompleteRender(const XUSD_ImagingRenderParams &params,
                 bool renderer_uses_gl) override;
 
     /// Returns true if the resulting image is fully converged.
@@ -211,7 +211,7 @@ protected:
     void        prepareBatch(const UsdPrim &root, fpreal frame);
     bool        updateHydraCollection(HdRprimCollection &,
                             SdfPathVector const& roots);
-    void	doRender();
+    bool	doRender();
     void	preSetTime(const UsdPrim &root);
     void	postSetTime(const UsdPrim &root);
 

@@ -219,7 +219,8 @@ public:
     /// Entry point for kicking off a render
     virtual void DispatchRender(const UsdPrim& root,
                 const XUSD_ImagingRenderParams &params) = 0;
-    virtual void CompleteRender(const XUSD_ImagingRenderParams &params,
+    /// Returns false if the render could not be started.
+    virtual bool CompleteRender(const XUSD_ImagingRenderParams &params,
                 bool renderer_uses_gl) = 0;
 
     /// Returns true if the resulting image is fully converged.
