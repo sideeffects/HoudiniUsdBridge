@@ -707,14 +707,20 @@ HUSD_HuskImaging::usdTimeStamp() const
 }
 
 void
-HUSD_HuskImaging::setGlobalActiveRenderSettingsPrim(const UT_StringRef &path)
+HUSD_HuskImaging::setActiveRenderSettingsPrimPath(const UT_StringRef &path)
 {
     myContents->myEngine->SetActiveRenderSettingsPrimPath(
             SdfPath(path.toStdString()));
 }
 
 void
-HUSD_HuskImaging::setRenderPassPrimPath(const UT_StringRef &path)
+HUSD_HuskImaging::setTimeCodesPerSecond(fpreal tcps)
+{
+    myContents->myEngine->SetTimeCodesPerSecond(tcps);
+}
+
+void
+HUSD_HuskImaging::setActiveRenderPassPrimPath(const UT_StringRef &path)
 {
     myContents->myEngine->SetActiveRenderPassPrimPath(
         SdfPath(path.toStdString()));

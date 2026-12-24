@@ -1837,6 +1837,10 @@ HUSD_Imaging::updateSettingsIfRequired(HUSD_AutoReadLock &lock)
     // "karma:global:imagefilter" and "karma:hydra:denoise"
     updateSettingIfRequired(
         theUseRenderSettingsPrim, VtValue(myValidRenderSettingsPrim));
+    myPrivate->myImagingEngine->SetActiveRenderSettingsPrimPath(
+        myValidRenderSettingsPrim
+            ? myRenderSettings->prim().GetPath() : SdfPath());
+    myPrivate->myImagingEngine->SetTimeCodesPerSecond(fps);
 
     if (myPrivate->myRenderParams != myPrivate->myLastRenderParams ||
         mySettingsChanged)

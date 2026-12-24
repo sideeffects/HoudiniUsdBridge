@@ -5,21 +5,17 @@
 
 
 //------------------------------------------------------------------------------
-// NOTE: This file is derived from the distributed USD hdPrman render pass
-//       scene index and should be kept in sync with upstream changes. That
-//       has since been split into:
+// NOTE: This began as a copy of USD's hdPrman render pass scene index, but has
+//       since diverged. The behaviour should still match upstream, so check
+//       there for fixes, though they'll need porting by hand. The upstream
+//       code now lives in:
 //         third_party/renderman/plugin/hdPrman/
 //             renderPassVisibilityAndMatteSceneIndexPlugin.cpp
 //         pxr/imaging/hdsi/renderPassPruneSceneIndex.cpp
 //
-//       *Intentional* differences from upstream:
-//       - Pruning, visibility and matte are all handled by this scene index,
-//         rather than by separate prune and visibility/matte scene indices.
-//       - Camera visibility and matte set karma:object:rendervisibility
-//         ("-primary") and karma:object:holdoutmode instead of ri: primvars.
-//       - Render visibility of native instances is a per-instance
-//         karma:object:rendervisibility ("" hides) rather than the instancer
-//         mask.
+//       *Intentional* differences in behaviour:
+//       - Camera Visibility removes "primary" from karma:object:rendervisibility,
+//         and Matte sets karma:object:holdoutmode, instead of setting ri: primvars.
 //       - An authored but empty membership expression matches nothing,
 //         rather than disabling the collection.
 //------------------------------------------------------------------------------
@@ -47,8 +43,9 @@
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hdsi/utils.h>
 
-#include <SYS/SYS_Math.h>
-#include <UT/UT_Assert.h>
+#include <UT/UT_String.h>
+#include <UT/UT_TagManager.h>
+#include <UT/UT_WorkBuffer.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -160,25 +157,61 @@ _IsVisible(const HdContainerDataSourceHandle& primSource)
     return true;
 }
 
-static bool
-_IsVisibleToCamera(const HdContainerDataSourceHandle& primSource)
+static VtValue
+_GetPrimvarValue(const HdSceneIndexPrim &prim, const TfToken &name)
 {
-    // XXX Primvar queries like this might be a good candidate for
-    // helper API in hdsi/utils.h.
     if (const HdPrimvarsSchema primvarsSchema =
-                HdPrimvarsSchema::GetFromParent(primSource)) {
-        if (HdPrimvarSchema primvarSchema =
-                    primvarsSchema.GetPrimvar(_tokens->kmaRenderVisibility)) {
-            if (const auto sampledDataSource = primvarSchema.GetPrimvarValue()) {
-                const VtValue value = sampledDataSource->GetValue(0);
-                if (!value.IsEmpty()) {
-                    // TODO - actually evaluate this and determine if the prim
-                    //        is camera visible at present or not 
-                }
+                HdPrimvarsSchema::GetFromParent(prim.dataSource)) {
+        if (HdPrimvarSchema primvarSchema = primvarsSchema.GetPrimvar(name)) {
+            if (const auto valueDs = primvarSchema.GetPrimvarValue()) {
+                return valueDs->GetValue(0);
             }
         }
     }
-    return true;
+    return VtValue();
+}
+
+// Returns the per-instance values of a primvar, or an array of the default
+// value if there aren't any.
+template <typename T>
+static VtArray<T>
+_GetInstanceValues(
+        const HdSceneIndexPrim &prim,
+        const TfToken &name,
+        size_t size,
+        const T &defaultValue)
+{
+    const VtValue value = _GetPrimvarValue(prim, name);
+    if (value.IsHolding<VtArray<T>>() && value.GetArraySize() == size) {
+        return value.UncheckedGet<VtArray<T>>();
+    }
+    return VtArray<T>(size, defaultValue);
+}
+
+// Removes primary rays from a karma:object:rendervisibility expression.
+static std::string
+_HideFromCamera(const std::string &visibility)
+{
+    UT_TagManager mgr;
+    UT_String errors;
+    UT_WorkBuffer result;
+    mgr.editExpression(
+            mgr.createExpression(visibility.c_str(), errors),
+            "primary", UT_TagManager::TAG_OP_RM, errors)
+        ->getExpressionString(result);
+    return result.toStdString();
+}
+
+template <typename T>
+static HdContainerDataSourceHandle
+_BuildInstancePrimvar(const VtArray<T> &values)
+{
+    return HdPrimvarSchema::Builder()
+            .SetPrimvarValue(
+                HdRetainedTypedSampledDataSource<VtArray<T>>::New(values))
+            .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(
+                HdPrimvarSchemaTokens->instance))
+            .Build();
 }
 
 bool
@@ -209,8 +242,7 @@ BRAY_HdRenderPassSceneIndex::_RenderPassState::DoesOverrideCameraVis(
 {
     return cameraVisEval
            && _ShouldApplyPassVisibility(prim)
-           && !cameraVisEval->Match(primPath)
-           && _IsVisibleToCamera(prim.dataSource);
+           && !cameraVisEval->Match(primPath);
 }
 
 bool
@@ -219,33 +251,6 @@ BRAY_HdRenderPassSceneIndex::_RenderPassState::DoesPrune(
 {
     return pruneEval && pruneEval->Match(primPath);
 }
-
-VtBoolArray
-BRAY_HdRenderPassSceneIndex::_RenderPassState::GetInstancerMask(
-        HdSceneIndexPrim const &prim,
-        std::optional<HdCollectionExpressionEvaluator> const &eval,
-        bool invert /*=false*/)
-{
-    if (!eval)
-        return VtBoolArray();
-    
-    VtBoolArray mask;
-    if (auto topo = HdInstancerTopologySchema::GetFromParent(prim.dataSource))
-    {
-        if (auto locationsDs = topo.GetInstanceLocations())
-        {
-            auto locations = locationsDs->GetTypedValue(0);
-            mask.reserve(locations.size());
-            for (auto &&location : locations)
-            {
-                bool match = eval->Match(location);
-                mask.emplace_back(invert ? !match : match);
-            }
-        }
-    }
-    return mask;
-}
-
 
 HdSceneIndexPrim 
 BRAY_HdRenderPassSceneIndex::GetPrim(
@@ -291,16 +296,19 @@ BRAY_HdRenderPassSceneIndex::GetPrim(
 
     // Camera Visibility -> karma:object:rendervisibility
     //
-    // Renderable prims that are camera-visible in the upstream scene index,
-    // but excluded from the pass cameraVisibility collection, get their
-    // karma:object:rendervisibility primvar overriden to "-primary".
+    // Renderable prims that are excluded from the pass cameraVisibility
+    // collection get primary rays removed from their
+    // karma:object:rendervisibility primvar.
     //
     if (_activeRenderPass.DoesOverrideCameraVis(primPath, prim)) {
-        static const HdContainerDataSourceHandle cameraInvisDs =
+        const VtValue value =
+                _GetPrimvarValue(prim, _tokens->kmaRenderVisibility);
+        const HdContainerDataSourceHandle cameraInvisDs =
                 HdPrimvarSchema::Builder()
                     .SetPrimvarValue(
                         HdRetainedTypedSampledDataSource<std::string>::New(
-                            "-primary"))
+                            _HideFromCamera(
+                                value.GetWithDefault<std::string>("*"))))
                     .SetInterpolation(
                         HdPrimvarSchema::BuildInterpolationDataSource(
                             HdPrimvarSchemaTokens->constant))
@@ -328,75 +336,68 @@ BRAY_HdRenderPassSceneIndex::GetPrim(
         primvarVals.push_back(matteDs);
     }
 
-    // Handle instances as a special case, if we haven't already accumulated
-    // overrides (i.e., primvars) on the instancer itself
-    if (primvarNames.empty() && prim.primType == HdPrimTypeTokens->instancer)
-    {
-        // Pruning is achieved by setting the "mask" on the instancer's "topology"
-        VtBoolArray pruneMask = _activeRenderPass.GetInstancerMask(
-            prim, _activeRenderPass.pruneEval, true);
-        if (!pruneMask.empty())
-        {
-            HdContainerDataSourceHandle maskDs =
+    // Native instances are matched individually. The pass can only hide or
+    // matte them further, so start from the instancer's existing state and
+    // leave it alone unless something changes.
+    if (_IsNativeInstancer(prim)) {
+        const _RenderPassState &pass = _activeRenderPass;
+        const HdInstancerTopologySchema topo =
+                HdInstancerTopologySchema::GetFromParent(prim.dataSource);
+        const VtArray<SdfPath> locations =
+                topo.GetInstanceLocations()->GetTypedValue(0);
+        const size_t numInstances = locations.size();
+
+        VtBoolArray mask;
+        if (HdBoolArrayDataSourceHandle maskDs = topo.GetMask()) {
+            mask = maskDs->GetTypedValue(0);
+        }
+        if (mask.size() != numInstances) {
+            mask.assign(numInstances, true);
+        }
+        VtStringArray renderVis = _GetInstanceValues<std::string>(
+                prim, _tokens->kmaRenderVisibility, numInstances, "*");
+        VtIntArray holdoutMode = _GetInstanceValues<int>(
+                prim, _tokens->kmaHoldoutMode, numInstances, 0);
+
+        bool maskChanged = false;
+        bool renderVisChanged = false;
+        bool holdoutModeChanged = false;
+        for (size_t i = 0; i < numInstances; ++i) {
+            const SdfPath &path = locations[i];
+            if (mask[i] && (pass.DoesPrune(path)
+                            || (pass.renderVisEval
+                                && !pass.renderVisEval->Match(path)))) {
+                mask[i] = false;
+                maskChanged = true;
+            }
+            if (pass.cameraVisEval && !pass.cameraVisEval->Match(path)) {
+                renderVis[i] = _HideFromCamera(renderVis[i]);
+                renderVisChanged = true;
+            }
+            if (!holdoutMode[i]
+                && pass.matteEval && pass.matteEval->Match(path)) {
+                holdoutMode[i] = 1;
+                holdoutModeChanged = true;
+            }
+        }
+
+        if (maskChanged) {
+            prim.dataSource = HdOverlayContainerDataSource::New(
                     HdRetainedContainerDataSource::New(
                         HdInstancerTopologySchema::GetSchemaToken(),
                         HdInstancerTopologySchema::Builder()
                             .SetMask(
-                                HdRetainedTypedSampledDataSource<VtBoolArray>::New(pruneMask))
-                            .Build());
-            prim.dataSource =
-                    HdOverlayContainerDataSource::New(maskDs, prim.dataSource);
+                                HdRetainedTypedSampledDataSource<VtBoolArray>::New(mask))
+                            .Build()),
+                    prim.dataSource);
         }
-
-        // Render Visibility and Camera Visibility both work on the same
-        // Karma primvar, so we need to do a bit of special treatment here.
-        VtBoolArray renderVisMask = _activeRenderPass.GetInstancerMask(
-            prim, _activeRenderPass.renderVisEval);
-        VtBoolArray cameraVisMask = _activeRenderPass.GetInstancerMask(
-            prim, _activeRenderPass.cameraVisEval);
-        if (!renderVisMask.empty() || !cameraVisMask.empty())
-        {
-            UT_ASSERT(renderVisMask.size() == cameraVisMask.size() ||
-                renderVisMask.empty() || cameraVisMask.empty());
-            size_t sz = SYSmax(renderVisMask.size(), cameraVisMask.size());
-            VtStringArray visArray(sz, "*");
-            for (size_t i = 0; i < sz; ++i)
-            {
-                if (renderVisMask.size() > i && !renderVisMask[i])
-                    visArray[i] = "";
-                else if (cameraVisMask.size() > i && !cameraVisMask[i])
-                    visArray[i] = "-primary";
-            }
-            HdContainerDataSourceHandle visDs =
-                    HdPrimvarSchema::Builder()
-                        .SetPrimvarValue(
-                            HdRetainedTypedSampledDataSource<VtStringArray>::New(visArray))
-                        .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(
-                            HdPrimvarSchemaTokens->instance))
-                        .Build();
+        if (renderVisChanged) {
             primvarNames.push_back(_tokens->kmaRenderVisibility);
-            primvarVals.push_back(visDs);
+            primvarVals.push_back(_BuildInstancePrimvar(renderVis));
         }
-
-        // Matte is also handled via a Karma primvar, but a different one from
-        // the visibility primvar wrangled just above.
-        VtBoolArray matteMask = _activeRenderPass.GetInstancerMask(
-            prim, _activeRenderPass.matteEval);
-        if (!matteMask.empty())
-        {
-            VtIntArray matteArray;
-            matteArray.reserve(matteMask.size());
-            for (auto &&matte : matteMask)
-                matteArray.emplace_back(matte);
-            HdContainerDataSourceHandle matteDs =
-                    HdPrimvarSchema::Builder()
-                        .SetPrimvarValue(
-                            HdRetainedTypedSampledDataSource<VtIntArray>::New(matteArray))
-                        .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(
-                            HdPrimvarSchemaTokens->instance))
-                        .Build();
+        if (holdoutModeChanged) {
             primvarNames.push_back(_tokens->kmaHoldoutMode);
-            primvarVals.push_back(matteDs);
+            primvarVals.push_back(_BuildInstancePrimvar(holdoutMode));
         }
     }
 

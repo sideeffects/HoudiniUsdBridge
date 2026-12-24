@@ -375,6 +375,9 @@ public:
     /// Set active render settings prim to use to drive rendering.
     virtual void SetActiveRenderSettingsPrimPath(SdfPath const &);
 
+    /// Set the timeCodesPerSecond published in the scene globals.
+    virtual void SetTimeCodesPerSecond(double);
+
     /// @}
 
     /// Set Dome Light Camera Visibility (vis Scene Index)

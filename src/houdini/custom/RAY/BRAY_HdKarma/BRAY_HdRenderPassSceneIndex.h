@@ -69,11 +69,6 @@ private:
                 HdSceneIndexPrim const& prim) const;
         bool DoesPrune(
                 const SdfPath &primPath) const;
-
-        static VtBoolArray GetInstancerMask(
-            HdSceneIndexPrim const& prim,
-            std::optional<HdCollectionExpressionEvaluator> const& eval,
-            bool invert = false);
     };
 
     // Pull on the scene globals schema for the active render pass,

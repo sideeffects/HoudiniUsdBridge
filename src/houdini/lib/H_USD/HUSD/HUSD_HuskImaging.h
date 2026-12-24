@@ -127,11 +127,14 @@ public:
     const UT_StringHolder       &usdFile() const;
     time_t                       usdTimeStamp() const;
 
-    /// Set the render pass prim to use
-    void        setRenderPassPrimPath(const UT_StringRef &path);
+    /// Set the active render pass prim in the scene globals
+    void        setActiveRenderPassPrimPath(const UT_StringRef &path);
 
-    /// Set the global scene index info for the render setting s prim
-    void        setGlobalActiveRenderSettingsPrim(const UT_StringRef &path);
+    /// Set the active render settings prim in the scene globals
+    void        setActiveRenderSettingsPrimPath(const UT_StringRef &path);
+
+    /// Set the timeCodesPerSecond in the scene globals
+    void        setTimeCodesPerSecond(fpreal tcps);
 
 
     /// Enable/Disable any Hydra Generative Procedural prims

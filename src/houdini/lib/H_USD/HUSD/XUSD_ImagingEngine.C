@@ -502,6 +502,20 @@ XUSD_ImagingEngine::SetActiveRenderSettingsPrimPath(SdfPath const &path)
 }
 
 void
+XUSD_ImagingEngine::SetTimeCodesPerSecond(double tcps)
+{
+    if (ARCH_UNLIKELY(!_appSceneIndices)) {
+        return;
+    }
+    auto &sgsi = _appSceneIndices->sceneGlobalsSceneIndex;
+    if (ARCH_UNLIKELY(!sgsi)) {
+        return;
+    }
+
+    sgsi->SetTimeCodesPerSecond(tcps);
+}
+
+void
 XUSD_ImagingEngine::SetDomeLightCameraVisibility(bool domeLightCamVisSetting)
 {
     if (ARCH_UNLIKELY(!_appSceneIndices)) {
